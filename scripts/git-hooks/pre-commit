@@ -1,0 +1,7 @@
+#!/bin/sh
+# Check the index without displaying any private paths.
+tracked=$(git ls-files -- ':(top,literal)map') || exit 1
+if [ -n "$tracked" ]; then
+    echo 'Commit blocked: the index contains private map content.' >&2
+    exit 1
+fi

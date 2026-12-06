@@ -18,6 +18,13 @@ Run `module FILE --module NAME` with a point or range window (maximum span 60 se
 
 Use `pix_control_mode` from `incident`, `module --module control` or `module --module system`. Read `/vehicle/status/control_mode` and `/control/current_gate_mode` using the recorded schema. Chassis and gate both `AUTO` (including chassis `AUTONOMOUS`) indicate autonomous driving. Chassis `MANUAL` with gate `AUTO` means the driver has switched to manual after starting autonomous driving. Both `MANUAL` indicate manual driving. Preserve a schema's `EXTERNAL` value as a distinct gate state. Mode pairing uses a 250 ms maximum recording skew. For `at_timestamp`, each sample also needs to be at or within 250 ms before the requested instant. Date transitions from earlier and later observations. Check engage, operation mode, control-enabled changes and takeover logs when investigating the handover itself.
 
+## Pix map rules
+
+Apply these rules to the user's selected Pix map. Verify the deployed map version and coordinate alignment before comparing geometry with the recording. See the [local vector map procedure](../../../../README.md#本地矢量地图).
+
+- `high_priority` marks the lane Pix intends the planner to select. Compare the marked lane with the active route when recorded, the behavior `path_with_lane_id`, and the final trajectory in the same planning cycle. If selection differs, check candidate availability and the planner's recorded selection or rejection reason. Use recorded lane IDs and the local overlay to corroborate the comparison.
+- `two_wheeler_parking_area` (also parsed from `two-wheeler-praking-area`) is intended to suppress predicted motion for a stationary two-wheeler inside the area and prevent an unnecessary stop. Verify that the target is inside the area in the aligned map frame and appears stationary across camera frames. Match tracking input and prediction output by UUID and sample time with `module --module prediction --object-uuid`. Compare tracked velocity, prediction initial velocity and predicted path motion to establish where the motion first appeared. Correlate the same target with a recorded planning stop reason or effective AEB request before attributing the braking to it.
+
 ## Repeated trajectory and AEB geometry
 
 - Run `trajectory-staleness FILE ...` to identify identical final trajectory messages across relevant bags. Read the first and last `log_time`, header stamp, per-file counts and maximum gap. Compare validator state and whether the upstream trajectory header is still advancing to assess a possible fallback.

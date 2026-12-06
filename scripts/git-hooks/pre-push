@@ -1,0 +1,19 @@
+#!/bin/sh
+# Refuse to publish any ref whose reachable history contains map/.
+# Check historical commits as well as the tip, including annotated tags.
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;; # Deleting a remote ref sends no commits.
+    esac
+    type=$(git cat-file -t "$local_oid^{}") || exit 1
+    if [ "$type" != commit ]; then
+        echo 'Push blocked: map history cannot be checked for a non-commit ref.' >&2
+        exit 1
+    fi
+    private_history=$(git rev-list --full-history -1 "$local_oid^{commit}" -- ':(top,literal)map') || exit 1
+    if [ -n "$private_history" ]; then
+        echo 'Push blocked: the ref history contains private map content.' >&2
+        exit 1
+    fi
+done

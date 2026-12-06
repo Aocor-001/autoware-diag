@@ -29,6 +29,7 @@ from autoware_diag.events import detect_aeb_events, detect_mrm_events
 from autoware_diag.health import analyze_vehicle_health
 from autoware_diag.incident import investigate_incident
 from autoware_diag.logs import analyze_diagnostics, analyze_rosout
+from autoware_diag.map_review import map_review
 from autoware_diag.modules import (
     analyze_chassis,
     analyze_localization,
@@ -56,6 +57,7 @@ COMMANDS: dict[str, tuple[Callable[[Dict[str, Any]], Any], str]] = {
     "bev-review": (bev_review, "对照 BEV、跟踪、预测和规划，可附相机帧"),
     "traffic-light": (analyze_traffic_light, "汇总整包的红绿灯识别"),
     "traffic-light-review": (traffic_light_review, "对照灯态、规划停车和停止线候选，可附检测框"),
+    "map-review": (map_review, "查看定位和规划记录，可选叠加本地矢量地图"),
     "sensor-timing": (sensor_timing, "核对传感器时间戳、消息间隔和目标消失／重现"),
     "camera-frames": (camera_frames, "导出带时间戳的临时相机帧"),
     "camera-clip": (camera_clip, "导出单路相机的临时 MP4 短片"),
@@ -116,7 +118,7 @@ def _build_parser() -> argparse.ArgumentParser:
     schema.add_argument("--schema-name")
     schema.add_argument("--include-schema-text", action=argparse.BooleanOptionalAction, default=None)
 
-    for name in ("incident", "module", "camera-frames", "camera-clip", "aeb-scene", "bev-review", "traffic-light-review", "sensor-timing"):
+    for name in ("incident", "module", "camera-frames", "camera-clip", "aeb-scene", "bev-review", "traffic-light-review", "sensor-timing", "map-review"):
         _add_window(sub.choices[name])
 
     scene = sub.choices['aeb-scene']
@@ -136,6 +138,12 @@ def _build_parser() -> argparse.ArgumentParser:
     tl.add_argument('--camera', default='front_3mm')
     tl.add_argument('--frame-count', type=int, help='时间窗采样数，1–12，默认 3')
     tl.add_argument('--hold', action='store_true', help='等待 stdin 确认后删除相机帧')
+
+    map_cmd = sub.choices['map-review']
+    map_cmd.add_argument('--map-file', help='可选，仓库 map/ 目录内的 .osm 相对路径')
+    map_cmd.add_argument('--confirm-map-alignment', action='store_true',
+                         help='确认是录包当时的地图版本且 local_x/local_y 与录包 map 坐标一致')
+    map_cmd.add_argument('--plot', action='store_true', help='地图可用且坐标确认后，在 map/ 内生成叠加图')
 
     timing = sub.choices['sensor-timing']
     timing.add_argument('--camera', help='只查指定相机，例如 front_3mm，默认查所有已知相机')

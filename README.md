@@ -51,6 +51,7 @@ INCIDENT_TIME='2026-12-05T11:26:38.288+08:00'
 | 实物类别、动静误判与绕障、巡航、停车、减速 | `bev-review`，有合适视角时加 `--camera-frames` |
 | 红绿灯识别、规划停车、地图停止线 | `traffic-light-review` 查已知窗口，`traffic-light` 查整包 |
 | 采集时延、录包间隔、相机缺帧、感知闪烁 | `sensor-timing` |
+| 变道、变道取消、疑似车道覆盖异常 | 先用 `module --module planning`，需要核对地图几何时加 `map-review` |
 | 最终轨迹长时间重复、跨分包持续时间 | `trajectory-staleness` |
 | 实际道路和车辆运动 | `camera-frames`、`camera-clip` |
 | 话题、Schema、整包专项分析 | `topics`、`schema`、`custom-messages`、`overview`、`mcap`、`rosout`、`diagnostics`、`health`、`anomalies`、`perception`、`localization`、`planning-control`、`chassis` |
@@ -65,7 +66,7 @@ INCIDENT_TIME='2026-12-05T11:26:38.288+08:00'
 |---|---:|---:|
 | `incident` | 2 秒 | 由请求决定 |
 | `module`、`sensor-timing` | 2 秒 | 60 秒 |
-| `bev-review`、`traffic-light-review` | 2 秒 | 15 秒 |
+| `bev-review`、`traffic-light-review`、`map-review` | 2 秒 | 15 秒 |
 | `aeb-scene` | 0.3 秒 | 10 秒 |
 | `camera-frames`、`camera-clip` | 3 秒 | 分别为 60 秒、15 秒 |
 | `trajectory-staleness` | 2 秒 | 指定窗口时最多 1 小时 |
@@ -98,6 +99,67 @@ INCIDENT_TIME='2026-12-05T11:26:38.288+08:00'
 - **红绿灯**　`traffic-light-review --camera-frames` 在帧时间、相机坐标系和图像尺寸匹配时叠加精检测框，并对照灯组、规划 `traffic_light`、零速点和地图停止线候选。车道和信号组的绑定需要显式引用或地图拓扑。[判读说明](.agents/skills/autoware-diag/references/traffic-lights.md)
 - **传感器时序**　`sensor-timing` 分别统计 `header.stamp`、`publish_time` 和 `log_time` 的间隔和差值。`--topic` 可补流，`--reference-topic` 更换参考，`--expected-hz TOPIC HZ` 提供标称频率。`--object-uuid` 追查消失及重现，`--bev-roi X_MIN X_MAX Y_MIN Y_MAX` 检查固定区域占用。`--camera NAME --decode-camera` 统计可解码帧，全程无需导出媒体。[判读说明](.agents/skills/autoware-diag/references/sensor-timing.md)
 
+## 本地矢量地图
+
+默认用录包排查。变道或取消时，先用 `module --module planning` 对齐候选路径、行为路径、最终轨迹和校验状态，再交叉核对定位、控制和相机。红绿灯复盘可用录包里的停止线标记补充几何证据。需要核对车道边界、覆盖范围或地图规则时，可在 `map/` 中保存多份 Lanelet2 `.osm`，每次按相对 `map/` 的路径选一份。
+
+### 加载与降级
+
+```bash
+MAP_FILE='site-a/lanelet2_map.osm'  # 替换为相对 map/ 的路径
+
+# 只查录包
+.venv/bin/python scripts/autoware_diag.py map-review "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME"
+
+# 查看地图要素统计
+.venv/bin/python scripts/autoware_diag.py map-review "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME" --map-file "$MAP_FILE"
+
+# 核实录包使用的地图版本和坐标约定后，检查车道覆盖并生成叠加图
+.venv/bin/python scripts/autoware_diag.py map-review "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME" --map-file "$MAP_FILE" \
+  --confirm-map-alignment --plot
+```
+
+`map-review` 始终查询录包的定位样本、规划样本和话题覆盖。`map_status` 表示地图证据的可用范围。
+
+| `map_status` | 条件及输出 |
+|---|---|
+| `not_requested` | 省略 `--map-file`，仅返回录包证据。 |
+| `unavailable` | 文件找不到、打不开或解析失败，自动回到录包证据。 |
+| `alignment_unverified` | 地图读取成功，返回 `map_features`，地图覆盖和叠加图跳过。 |
+| `available` | 调用者已确认版本和坐标对齐，可比较录包位姿与地图几何。 |
+
+### 地图要素与判读
+
+| 要素 | 解析和用途 |
+|---|---|
+| 车道类型 | 识别机动车道、人行道、自行车道和斑马线等。机动车道还结合显式 `participant:*` 标签区分。 |
+| 边界线型 | 识别实线、虚线、双实线、双虚线和虚实组合。俯视图按实线、虚线和混合线型显示。 |
+| 高亮车道 | `high_priority` 引导 Pix 规划器选用标记车道。用录包中的路线、行为路径车道 ID 和最终轨迹核对实际选道。 |
+| 二轮停止区 | `type=two_wheeler_parking_area`，兼容 `two-wheeler-praking-area`。用于抑制预测为区内静止二轮车生成运动，减少误刹。按 UUID 对照同一目标的跟踪速度、预测初始速度和轨迹，再核对停车原因或 AEB 请求。 |
+| 站点、灯体与停止线 | 读取站点和交通设施。红绿灯规则通过 `refers` 关联灯体，通过 `ref_line` 关联停止线。 |
+| 高程 | 二维几何读取节点 `local_x`、`local_y`。另读取节点高程 `ele` 和灯体 `height`，供统计和核查。 |
+
+[Pix 地图规则排查](.agents/skills/autoware-diag/references/modules.md#pix-map-rules)
+
+加 `--confirm-map-alignment` 前，核实地图版本、原点、轴向和投影。`ego_2d_reference_point_coverage` 检查全部车道多边形，`ego_2d_motor_vehicle_lanelet_coverage` 检查机动车道多边形，`ego_lanelet_context` 汇总中心时间附近与自车参考点重合的候选车道及其引用的灯体和停止线。结果基于定位估计的 XY 参考点。上下层车道归属需结合高程和地图拓扑核对，车身跨线、通行资格和变道取消原因需结合录包中的对应证据。
+
+`--plot` 需要 Pillow、已确认对齐的地图，以及距中心时间不超过 250 毫秒的可用自车位姿。叠加图展示自车周围 80 × 80 米的地图和时间匹配的规划路径。`local_plot` 给出保存在 `map/.autoware-diag/` 的本地 PNG 路径，车道和地图设施用图例标出。
+
+已用一份本地实图核对二维绘制，覆盖机动车道、人行道、斑马线、虚实线、高亮车道、二轮停止区、站点、灯体和停止线。灯体的节点高程及高度通过字段核对。自行车道的解析与绘制由合成用例覆盖。该次实图验证使用静态俯视图，录包坐标对齐需用对应录包验证。
+
+### 私有地图管理
+
+地图、私有文件名、坐标及衍生图仅供本机使用。共享报告只保留可公开的诊断结论。仓库根 `.gitignore` 排除了整个 `map/`。启用仓库提供的 Git hook 后，可拦截含地图文件的提交，以及历史中含 `map/` 的分支推送。已有自定义 hook 时先合并检查逻辑。
+
+```bash
+git config --local core.hooksPath scripts/git-hooks
+```
+
+保留忽略规则和 hook 检查，避免用 `git add -f`、`--no-verify` 或将地图及衍生图复制到可跟踪目录。
+
 ## 相机、视频与缓存
 
 ```bash
@@ -128,21 +190,21 @@ Skill 依据当前会话的读取能力选择视频、关键帧或 JSON。无视
 | 过滤或截断影响判断 | 输出覆盖有限，注明被过滤或省略的范围 |
 | 话题覆盖、解码和检测条件足够 | 在已检查范围内未检测到 |
 
-报告图和 JSON 可能包含车辆、路径或现场信息，公开分享前请脱敏。
+报告图和 JSON 可能包含车辆、路径或现场信息，公开分享前请脱敏。矢量地图及含地图的图证仅限本机查看。
 
 ## 开发与验证
 
-[CLI 入口](scripts/autoware_diag.py)注册命令，[诊断实现](autoware_diag/)读取与解释 MCAP，[Skill 入口](.agents/skills/autoware-diag/SKILL.md)负责路线选择、证据核验和报告格式。测试使用合成 MCAP，可离线运行。只安装基础依赖时，测试应正常发现并执行，缺少媒体依赖的用例标为 `skipped`；安装 `requirements-camera.txt` 后，再验证媒体提取和清理。跳过媒体测试不代表媒体链路已经验证通过。
+[CLI 入口](scripts/autoware_diag.py)注册命令，[诊断实现](autoware_diag/)读取与解释 MCAP，[Skill 入口](.agents/skills/autoware-diag/SKILL.md)负责路线选择、证据核验和报告格式。回归测试使用合成 MCAP 和地图，可离线运行。只安装基础依赖时，测试应正常发现并执行，缺少媒体依赖的用例标为 `skipped`；安装 `requirements-camera.txt` 后，再验证媒体提取和清理。跳过媒体测试不代表媒体链路已经验证通过。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-已在 macOS 的以下环境运行上述命令（修复测试兼容性后的结果）：
+macOS 下已验证以下依赖组合。
 
 | Python | mcap | mcap-ros2-support | 媒体依赖 | 结果 |
 |---|---|---|---|---|
-| 3.9.6 | 1.4.0 | 0.5.7 | 未安装 PyAV | 61 项中 53 项通过、8 项跳过，无错误 |
-| 3.12.16 | 1.6.0 | 0.6.0 | PyAV 19.0.2、Pillow 13.0.0 | 61 项全部通过 |
+| 3.9.6 | 1.4.0 | 0.5.7 | 未安装 PyAV | 早期 61 项版本，53 项通过、8 项跳过，无错误 |
+| 3.12.16 | 1.6.0 | 0.6.0 | PyAV 19.0.2、Pillow 13.0.0 | 69 项全部通过，含地图加载、降级、本地出图和 Git 保护测试 |
 
 兼容性回归覆盖诊断消息的 `values` 字段编码，以及分别缺少 PyAV、Pillow 或两者时的测试发现。以上为合成录包验证，不代替实车录包、其他车型或所有依赖版本组合的验证。
