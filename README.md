@@ -1,195 +1,134 @@
 # Autoware MCAP Diagnostics
 
-面向 Autoware / Pix Robobus 的本地 MCAP 录包诊断工具，配套 Codex Skill，将“描述车辆现象”衔接到“查找录包、提取证据、验证候选原因、给出复测建议”。支持整包快速分诊、故障时间窗口查询，以及感知、红绿灯、规划控制、底盘、定位、AEB / FCW 和 MRM 等专项分析。
+为 Autoware / Pix Robobus 提供本地 MCAP 分诊、故障复盘和图证。给 Codex 一个故障描述和录包标识，`$autoware-diag` 会定位录包、选择 CLI 命令、对齐关键消息并组织报告。也可以直接运行 CLI，获取结构化 JSON。依赖安装完成后，CLI 只读本地录包即可离线分析。
 
-使用时，可以在 Codex 中描述问题，由 `$autoware-diag` Skill 组织排查；也可以直接运行 CLI，获得结构化 JSON。CLI 的分析在本地执行，不需要联网，也不会修改原始录包。
+## 快速开始
 
-## Skill 与 CLI 如何配合
-
-这套诊断流程由三部分协作完成：
-
-| 组成 | 职责 | 输入与输出 |
-|---|---|---|
-| 用户 | 描述现象，提供录包标识和故障时间（如有） | 车辆、日期、文件路径、时间范围、关注的问题 |
-| Codex + `$autoware-diag` Skill | 按诊断规则定位文件、选择命令、检查证据、追查候选原因并组织报告 | 将自然语言需求转为 CLI 调用，再根据返回数据形成结论 |
-| 本地 CLI | 读取实际 MCAP，提取话题、日志、状态和事件 | 每次分析一个 MCAP 文件，向 stdout 输出 JSON；失败时向 stderr 输出错误并返回非零退出码 |
-
-Skill 的完整规则位于 [SKILL.md](.agents/skills/autoware-diag/SKILL.md)，命令入口位于 [scripts/autoware_diag.py](scripts/autoware_diag.py)。Skill 通过本地命令调用工具，不需要额外部署 MCP 服务；诊断报告中的事实依据来自 CLI 返回的录包数据。
-
-## 安装与开始使用
-
-在仓库根目录运行：
+在仓库根目录安装基础依赖。需要相机取帧、视频或俯视图时，再安装可选的媒体依赖。
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements-camera.txt  # 可选
 .venv/bin/python scripts/autoware_diag.py --help
 ```
 
-### 在 Codex 中发起诊断
+在 Codex 中打开仓库，可以直接提供安全员原话。
 
-在 Codex 中打开仓库根目录，显式使用 `$autoware-diag`，并提供实际录包路径或车辆、日期和录包标识。以下路径、车辆及时间均为示例，使用前请替换。
+> 使用 $autoware-diag 看一下 <车辆> 在 <日期> 的 <包名或编号>。安全员说「车刚起步就突然急刹」。请先定位事件，然后核对 AEB、规划控制和接管状态，有合适的相机帧就附图。
 
-**只想先看这个包有什么问题：**
+有故障时间时，附上时区，例如 `2026-12-05T11:26:38.288+08:00`。只想先了解录包，也可以直接提供绝对路径并要求整包分诊。Skill 从自身路径定位仓库，优先使用仓库的 `.venv/bin/python`。
 
-```text
-使用 $autoware-diag 分析 /absolute/path/to/recording.mcap，
-先做整包分诊，说明关键话题覆盖、主要异常和建议继续排查的方向。
-```
+### 录包查找
 
-**已知故障时间：**
+直接提供绝对路径，或让 Skill 在 `$HOME/.pix-mcap-cache/pix-failcase-data/<车辆>/<日期>/Mcap/` 下按车辆、日期和标识定位。多个候选包可用 `inspect` 核对实际录制时间。仍有歧义时，Skill 会列出候选并请你确认。缺少 MCAP Summary 表示摘要覆盖未知。手动调用 CLI 时传入真实文件路径。
 
-```text
-使用 $autoware-diag 分析 /absolute/path/to/recording.mcap。
-车辆在 2025-01-01T12:00:00+08:00 出现急刹，请检查前后各 2 秒，
-区分 AEB、MRM、规划控制和接管相关证据。
-```
-
-**按车辆、日期查找录包，并排查指定现象：**
-
-```text
-使用 $autoware-diag 分析 <车辆> 在 <日期> 的 <录包名称>。
-现象是绿灯后车辆没有起步，请检查红绿灯识别、规划停车和控制状态。
-```
-
-Skill 会从自身所在路径确定仓库位置，并优先使用仓库的 `.venv/bin/python`。无需先手动激活虚拟环境；若依赖缺失，应先完成上述安装。
-
-### 录包放在哪里
-
-直接提供实际文件路径即可。未提供绝对路径时，Skill 默认在**当前用户**的 `$HOME/.pix-mcap-cache/` 内按车辆、日期和录包标识查找，常用结构为：
-
-```text
-~/.pix-mcap-cache/
-└── pix-failcase-data/
-    └── <车辆>/<日期>/Mcap/
-        └── <录包名称>.mcap
-```
-
-Skill 只查找请求指定的车辆和日期范围，不递归遍历整个缓存根目录。唯一匹配时使用该文件；候选不唯一时列出完整路径并确认；找不到时说明缺失并请求更精确的标识。CLI 本身不负责查找录包，调用时始终需要实际文件路径。
-
-## 一次诊断的完整工作流
-
-### 1. 确定现象、录包和时间范围
-
-Skill 根据用户描述确认分析对象，并在报告中保留选中的 MCAP 绝对路径。用户已提供时间或起止区间时，按原值传给工具，不自动偏移或扩大；如果时间缺少时区且会影响录包或窗口选择，会先确认时区。
-
-多个候选包需要核对故障时间时，先用 `inspect` 读取各包的 Summary，判断实际 `log_time` 覆盖范围。缺少 Summary 表示覆盖情况未知，不能仅凭文件名或缺失元数据排除该包。
-
-### 2. 根据问题选择分析入口
-
-| 用户提供的信息 | Skill 的首个分析入口 | 后续动作 |
-|---|---|---|
-| 单个包 + 明确时间或区间 | `incident` | 直接查询目标窗口，核对返回的 `time_range`，按证据补充专项分析 |
-| 单个包，没有现象和时间 | `triage` | 一次分诊汇总覆盖、日志、诊断状态及 AEB/MRM 事件，再提出最有价值的下一步 |
-| 已知现象，没有时间 | 对应专项命令 | 如急刹先查 `aeb` 或 `mrm`，绿灯不走先查 `traffic-light` |
-| 多个候选包 + 故障时间 | `inspect` | 核对候选包覆盖，再对需要的文件分别分析；仍有歧义时确认选择 |
-
-每次追加分析都应回答一个具体问题，例如“减速是否由 AEB 请求引起”或“控制指令已发出但底盘没有响应”。复用本轮已有 JSON，不默认逐个运行全部模块，也不对同一个包发起相互重叠的并行扫描。
-
-### 3. 先检查证据是否可用
-
-在解释异常或判断“没有事件”之前，Skill 会检查话题与窗口消息数、`ros2_decoding`、解码失败、过滤和输出截断信息，并区分：
-
-| 数据情况 | 报告中的含义 |
-|---|---|
-| 话题清单或计数证明没有录制 | 未录制该话题 / 该话题无消息 |
-| 话题存在，但目标窗口没有消息 | 本窗口内未观察到 |
-| 内容无法解码 | 内容不可用，不能排除事件 |
-| 明细被过滤或截断 | 返回结果不完整 |
-| 覆盖、解码和检测条件充分 | 在已检查范围内未检测到 |
-
-“工具没有返回事件”本身不能证明车辆没有发生该事件。依赖未安装或命令失败也属于工具执行问题，不能解释为录包缺少证据。
-
-### 4. 沿上下游交叉验证候选原因
-
-Skill 用 `log_time` 整理时间线，将异常与上下游、同级话题对齐，再判断它能支持哪个候选解释。每条结论应能追溯到来源文件、命令、话题和时间戳；单条异常只能作为候选线索，记录先后也不能直接证明因果。
-
-以“绿灯后车辆不走”为例，预期排查过程如下（这是流程示例，不是实际诊断结果）：
-
-1. 有明确时间时，先运行 `incident` 获取窗口内的规划、控制及安全事件背景；没有时间时，先运行 `traffic-light`。
-2. 通过 `traffic-light` 检查相关信号组的识别结果和最终 `/perception/traffic_light_recognition/traffic_signals`，核对是否对应同一时段、同一信号组。`incident` 本身不能独立证明红绿灯状态。
-3. 如果仍缺少停车或放行证据，补充 `planning-control`；如果缺少检测器或接管日志，补充 `rosout`，并复用已有结果。
-4. 对齐最终信号、规划停车证据、控制模式和接管状态。检测器报错只是候选原因；接管后车辆移动，也不能证明自动驾驶已经放行。
-5. 证据链完整时给出支持的解释；缺少任一关键环节时，明确尚不能确认的原因及需要补录的数据。
-
-急刹同样需要区分 AEB/MRM 请求、规划控制和接管证据。AEB / FCW 优先看 `/pix/AebInfoShadow` 的 `*_req_filter`；仅未滤波请求激活，不足以证明有效制动请求已经激活。
-
-### 5. 交付诊断报告
-
-报告优先呈现失控、MRM、AEB 故障等严重事件，并包含：
-
-- **现象与范围**：用户描述、实际录包绝对路径、请求的故障时间或区间。
-- **证据可用性**：话题与时间覆盖、解码情况、过滤或截断限制。
-- **证据链与时间线**：关键观察对应的话题、时间戳、来源命令和文件，以及时间对齐的限制。
-- **候选原因**：支持证据、反证、缺失证据，以及已支持、未获支持或尚未解决的状态。
-- **结论**：区分直接观察和原因推断，仅在证据充分时确认根因。
-- **后续与复测**：短期动作、需要补录的话题或日志、前后时间窗口、运行条件和验证依据。
-
-存在多个合理解释时，使用候选原因表对照证据，不凭空给置信度分数。没有已有要求、配置或有效基线支持时，复测阈值标为待确定。
-
-### 6. 根据证据继续追查或安排复测
-
-可以在同一对话中继续指定候选原因、时间范围或补充录包，Skill 会复用已有结果，并根据缺失证据选择下一步。若当前数据不足以区分候选原因，报告应说明需要采集什么、为什么需要，以及什么可观察结果能验证修复。
-
-当前 CLI 每次分析一个文件，没有内置的多文件联合窗口查询、统一跨包时间线或正常/异常自动对比工具。跨包排查时应分别记录来源与覆盖范围，不能跨录制缺口推断状态连续。
-
-## 直接使用 CLI
-
-无需通过 Skill 时，可在仓库根目录手动调用命令。下面的 `BAG` 为示例路径，运行前替换为实际录包路径：
+### 手动调用
 
 ```bash
-BAG="$HOME/path/to/recording.mcap"
+BAG=/absolute/path/to/recording.mcap
+INCIDENT_TIME='2026-12-05T11:26:38.288+08:00'
 
-# 不确定问题在哪，先做整包分诊
-.venv/bin/python scripts/autoware_diag.py triage "$BAG"
-
-# 已知故障时间，查询前后各 2 秒
-.venv/bin/python scripts/autoware_diag.py incident "$BAG" \
-  --timestamp-iso '2025-01-01T12:00:00+08:00' --window-seconds 2
-
-# 核对录制时间和话题，不扫描消息正文
 .venv/bin/python scripts/autoware_diag.py inspect "$BAG"
+.venv/bin/python scripts/autoware_diag.py triage "$BAG"
+.venv/bin/python scripts/autoware_diag.py incident "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME" --window-seconds 2
 ```
 
-`incident` 也支持用 `--start-iso` 和 `--end-iso` 指定起止时间。窗口按 `log_time` 取闭区间，有时间索引时跳过无关 chunk，无索引时标记 `linear_fallback`。窗口首条可用状态已经激活时，不能据此判定事件在窗口内首次触发。Skill 使用的 `--window-seconds` 不超过 30 秒，除非用户要求更大的窗口。
+`inspect` 读 MCAP Summary，无 Summary 时返回可用信息。`triage` 一次扫描聚合覆盖、频率、日志、诊断状态和 AEB/MRM。默认输出预算为 16 KiB，可用 `--details` 展开有界明细。CLI 成功时向 stdout 输出 JSON，参数或分析失败时向 stderr 输出错误并返回非零退出码。
 
-`triage` 一次消息迭代汇总关键话题覆盖与频率、WARN/ERROR、诊断状态及 AEB/MRM 事件。默认输出不超过 16 KiB，每类最多 10 条代表明细；`--details` 展开更多有界明细。总计数与展示明细数量不同。
+## 按现象选命令
 
-`inspect` 仅读取 MCAP Summary，返回可用的录制时间、消息数、话题和 Schema；无 Summary 时不自动扫描。对于超过 500 MB 的文件，整包扫描可能较慢，已知时间或现象时优先选择目标窗口或相关专项命令。
-
-### 命令参考
-
-| 关注内容 | 命令 |
+| 要核对的问题 | 入口 |
 |---|---|
-| 分诊、元数据与故障窗口 | `triage`、`inspect`、`incident` |
-| 内容概览、话题、消息定义 | `overview`、`mcap`、`topics`、`schema`、`custom-messages` |
-| 日志、诊断状态、健康与频率 | `rosout`、`diagnostics`、`health`、`anomalies` |
-| 感知、红绿灯、规划控制 | `perception`、`traffic-light`、`planning-control` |
-| 底盘、定位和安全事件 | `chassis`、`localization`、`aeb`、`mrm` |
+| 录包覆盖、未知异常、已知时刻的一般排查 | `inspect`、`triage`、`incident` |
+| 某个模块的上下游接口 | `module --module NAME` |
+| 急刹、预警、MRM 与目标碰撞几何 | `aeb`、`mrm`、`aeb-scene`，再结合控制请求和执行反馈 |
+| 实物类别、动静误判与绕障、巡航、停车、减速 | `bev-review`，有合适视角时加 `--camera-frames` |
+| 红绿灯识别、规划停车、地图停止线 | `traffic-light-review` 查已知窗口，`traffic-light` 查整包 |
+| 采集时延、录包间隔、相机缺帧、感知闪烁 | `sensor-timing` |
+| 最终轨迹长时间重复、跨分包持续时间 | `trajectory-staleness` |
+| 实际道路和车辆运动 | `camera-frames`、`camera-clip` |
+| 话题、Schema、整包专项分析 | `topics`、`schema`、`custom-messages`、`overview`、`mcap`、`rosout`、`diagnostics`、`health`、`anomalies`、`perception`、`localization`、`planning-control`、`chassis` |
 
-各分析命令均接收一个 MCAP 路径，可用 `<command> --help` 查看参数，例如：
+各子命令的完整参数见 `<command> --help`。诊断命令通常接收一个包。`trajectory-staleness` 接收 1–16 个包并按 `log_time` 合并轨迹消息，输出字节完全相同的连续片段和分包计数。默认报告至少 1 秒的片段，相邻样本间隔超过 0.5 秒时断开。是否发生规划回退，以及控制或 AEB 是否采用这条轨迹，需要另查对应接口。
+
+### 时间窗口
+
+用 `--timestamp-iso` 或 `--timestamp` 指定中心点，`--window-seconds` 表示**前后各多少秒**。也可用 `--start-iso` 与 `--end-iso` 或 `--start` 与 `--end` 指定范围。数字时间为 Unix 秒，建议 ISO 时间包含时区。命令按 `log_time` 选取窗口，跨话题对齐再看消息时间、目标身份和配对差。以返回的 `time_range` 或 `requested_window` 为准。
+
+| 命令 | 中心点默认前后各 | 窗口总长上限 |
+|---|---:|---:|
+| `incident` | 2 秒 | 由请求决定 |
+| `module`、`sensor-timing` | 2 秒 | 60 秒 |
+| `bev-review`、`traffic-light-review` | 2 秒 | 15 秒 |
+| `aeb-scene` | 0.3 秒 | 10 秒 |
+| `camera-frames`、`camera-clip` | 3 秒 | 分别为 60 秒、15 秒 |
+| `trajectory-staleness` | 2 秒 | 指定窗口时最多 1 小时 |
+
+`sensor-timing` 在 Summary 能确认包长不超过 60 秒时可省略时间参数。`trajectory-staleness` 可省略窗口扫描所给录包的轨迹话题。其他窗口命令需要指定时间。较大的包优先查目标窗口，无时间索引时可能退回线性读取。
+
+## 七模块与专项证据
 
 ```bash
-.venv/bin/python scripts/autoware_diag.py incident --help
+.venv/bin/python scripts/autoware_diag.py module "$BAG" --module prediction \
+  --timestamp-iso "$INCIDENT_TIME" --object-uuid "$OBJECT_UUID"
 ```
 
-## 派生缓存与结果分享
+`module` 每次查询一个包和一个模块，返回话题覆盖、时间戳、关键样本、状态变化及证据缺口。`--max-samples` 可调整每话题的样本上限（1–40）。感知和预测接受完整目标 UUID。
 
-`inspect` 和 `triage` 的派生缓存默认保存在 `~/.pix-mcap-cache/.autoware-diag-cache/`，可用 `AUTOWARE_DIAG_CACHE_DIR` 指定其他目录。它与存放原始 MCAP 的目录用途不同，只保留元数据和已完整分析的有界摘要，不复制录包或保存原始消息正文。
+| 模块 | 主要证据 |
+|---|---|
+| `localization` 定位 | NDT、EKF 诊断，GNSS、自车位姿及协方差 |
+| `perception` 感知 | BEV 原始、校验后检测和跟踪的类别、位置、速度与运动标志 |
+| `prediction` 预测 | 同一目标的跟踪和预测配对，初始速度、路径端点、步长及置信度 |
+| `planning` 规划 | 场景、行为路径、候选路径、最终轨迹速度、零速点与校验状态 |
+| `control` 控制 | 轨迹跟踪与门控后指令、底盘反馈、控制权、AEB/FCW 和 MRM |
+| `hardware` 硬件 | 转向、驱动、制动的指令和反馈，通信状态、计数器及消息间隔 |
+| `system` 系统 | `/diagnostics`、`/rosout`、运行模式、急停和 MRM |
 
-缓存上限为每包 1 MiB、总计 256 MiB / 500 个包，超出时优先淘汰最久未使用的条目。命中前会核验源文件身份；缓存不可用时继续分析。
+[专项判读规则和 Pix 驾驶模式](.agents/skills/autoware-diag/references/modules.md)保留了各接口的配对条件及字段语义。底盘／门控 `AUTO/AUTO` 为自动，`MANUAL/AUTO` 为启动自驾后切到手动，`MANUAL/MANUAL` 为手动。用 `pix_control_mode.at_timestamp` 核对点查询，同时检查两路状态的新鲜度和时间差。窗口首个状态只给出首次观测。
+
+- **AEB**　`aeb-scene --plot` 展示 `base_link` 下的碰撞调试点、扫掠路径和速度字段。指定 UUID 的预测框是待核对的叠加候选。有效请求、底盘触发反馈与实际制动响应应分别核对。[判读说明](.agents/skills/autoware-diag/references/modules.md#repeated-trajectory-and-aeb-geometry)
+- **BEV**　`bev-review --camera-frames` 并排展示带类别标签的俯视图和实录。BEV 原始检测通过时间、坐标系和空间位置提出候选。虚拟墙需要结合增删标记、发布分支和最终轨迹速度解释。[判读说明](.agents/skills/autoware-diag/references/camera.md#bev-review)
+- **红绿灯**　`traffic-light-review --camera-frames` 在帧时间、相机坐标系和图像尺寸匹配时叠加精检测框，并对照灯组、规划 `traffic_light`、零速点和地图停止线候选。车道和信号组的绑定需要显式引用或地图拓扑。[判读说明](.agents/skills/autoware-diag/references/traffic-lights.md)
+- **传感器时序**　`sensor-timing` 分别统计 `header.stamp`、`publish_time` 和 `log_time` 的间隔和差值。`--topic` 可补流，`--reference-topic` 更换参考，`--expected-hz TOPIC HZ` 提供标称频率。`--object-uuid` 追查消失及重现，`--bev-roi X_MIN X_MAX Y_MIN Y_MAX` 检查固定区域占用。`--camera NAME --decode-camera` 统计可解码帧，全程无需导出媒体。[判读说明](.agents/skills/autoware-diag/references/sensor-timing.md)
+
+## 相机、视频与缓存
 
 ```bash
-.venv/bin/python scripts/autoware_diag.py cache info
-.venv/bin/python scripts/autoware_diag.py cache clear
-.venv/bin/python scripts/autoware_diag.py triage "$BAG" --no-cache
+.venv/bin/python scripts/autoware_diag.py camera-frames "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME" --camera front_left --frame-count 3
+.venv/bin/python scripts/autoware_diag.py camera-clip "$BAG" \
+  --timestamp-iso "$INCIDENT_TIME" --camera front_3mm --window-seconds 2
+.venv/bin/python scripts/autoware_diag.py camera-cleanup "$LEASE_ID"
 ```
 
-`cache clear` 只清理本工具的派生缓存；`inspect` 和 `triage` 均支持 `--no-cache`。分析 JSON 可能含来源绝对路径、车辆或文件标识及诊断内容。**公开分享前请先脱敏**，不要把真实录包、缓存或原始诊断输出提交到仓库。
+默认选择 `front_3mm`。按目标位置选用录包里的其他视角，例如 `front_left` 和 `rear_right`。截图支持 1–12 帧，默认取窗口起点、中点和终点附近的可解码帧。相机支持 Annex B H.265 和 JPEG/PNG 压缩图像，短片输出 H.264 MP4，需要 PyAV 提供 `libx264`。H.265 从请求窗口前的可解码关键帧起读，导出限定于窗口内。输出保留采集戳和录包戳，MP4 可用 JSON 的 `frame_times` 对齐。
+
+媒体命令每次输出最多 20 MiB，返回临时路径和 `lease_id`。独立调用时，读完用 `camera-cleanup` 清理。使用 `--hold` 时，CLI 输出路径后等待 stdin 确认或关闭，最多等待 10 分钟。中断或失败时走清理逻辑，异常退出遗留文件会在后续媒体导出时回收。需要给用户留图时，只保留选中的报告图证。
+
+Skill 依据当前会话的读取能力选择视频、关键帧或 JSON。无视频读取能力时用同一路相机、同一时间范围的帧。画面不可解码或无法读取时，报告指出哪些现场观察尚未核实，并继续使用话题证据。手动调用 CLI 的消费者需要自行选择输入形式。[相机证据与清理规则](.agents/skills/autoware-diag/references/camera.md)
+
+`inspect` 和 `triage` 的摘要缓存默认位于 `$HOME/.pix-mcap-cache/.autoware-diag-cache/`，可用 `AUTOWARE_DIAG_CACHE_DIR` 指定。上限为每包 1 MiB、总计 256 MiB 或 500 个包，命中前核验源文件身份。用 `cache info` 查看，`cache clear` 清理，或用 `inspect --no-cache`、`triage --no-cache` 跳过读写。原始录包由运行者管理。
+
+## 诊断报告
+
+完整报告依次给出**一句结论、现场图证、信号时间线、归因与复测**。图上标明实际采集时间、录包时间、话题和坐标系。时间线保留录包路径、故障窗口、关键字段与复查命令。结论写明最早观测到异常的接口，并区分已确认的事实、支持的解释和待核验的环节。[报告与证据规则](.agents/skills/autoware-diag/SKILL.md#report-format)
+
+| 证据状态 | 报告写法 |
+|---|---|
+| 摘要或计数证明话题未录制或没有消息 | 未录制／此话题无消息 |
+| 话题存在，目标窗口内没有消息 | 本窗口内未观察到 |
+| 解码失败或解码器不可用 | 内容不可用，事件仍待核验 |
+| 过滤或截断影响判断 | 输出覆盖有限，注明被过滤或省略的范围 |
+| 话题覆盖、解码和检测条件足够 | 在已检查范围内未检测到 |
+
+报告图和 JSON 可能包含车辆、路径或现场信息，公开分享前请脱敏。
 
 ## 开发与验证
 
-测试使用程序生成的 MCAP，不依赖真实录包：
+[CLI 入口](scripts/autoware_diag.py)注册命令，[诊断实现](autoware_diag/)读取与解释 MCAP，[Skill 入口](.agents/skills/autoware-diag/SKILL.md)负责路线选择、证据核验和报告格式。测试使用合成 MCAP，可离线运行。安装相机依赖后，测试同时覆盖媒体提取和清理。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

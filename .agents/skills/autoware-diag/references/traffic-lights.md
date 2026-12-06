@@ -1,0 +1,12 @@
+# Traffic light evidence
+
+Run `traffic-light-review FILE --timestamp-iso USER_TIME` for a known interval. Use `traffic-light` for a whole-bag recognition overview if the event time is unknown. Use `--camera-frames` when the session can inspect images and select the relevant recorded camera. Inspect the resulting frames, then release the media lease as described in [camera evidence](camera.md).
+
+1. Check the expected, rough and fine ROIs. Inspect the labels by individual light ID, light type, color, shape, status and confidence. The camera overlay uses aligned fine ROIs and same-light classification. Match the real signal visually when the image is available.
+2. Compare internal, judged and final signal groups. Match individual lamp IDs to signal-group IDs using recorded relationships when available. Inspect the arrow and lamp status for the driver's lane and intended maneuver.
+3. Read the planning `traffic_light` field, corresponding marker or planning reason from the same period. Compare the final trajectory zero-speed point and Pix control mode or brake feedback as needed. A final perception signal group establishes an input observation. Planner evidence establishes how the recorded module responded to it.
+4. Compare stop geometry from the vector-map snapshot with the car and planned stop in the same coordinate frame. Use the original map topology or an explicit planner reference to associate a geometric candidate with a regulatory element, lanelet and stop line. Cite the map snapshot and alignment timestamps.
+
+Check topic coverage, empty arrays, limits, camera overlay status and decode failures before interpreting absence. If camera reading fails, continue with the same JSON evidence and record which parts of the physical scene remain unverified.
+
+Read enum values from each message family. Classifier `tier4_perception_msgs/TrafficLightElement` uses RED=1, AMBER=2 and GREEN=3. Internal, judged and final `autoware_perception_msgs/TrafficLightElement` uses UNKNOWN=0, RED=1 and GREEN=3 for color, and SOLID_ON=2 for status. The final planner input is `/perception/traffic_light_recognition/traffic_signals`. An `incident` query adds planning/control context. Use the traffic-light tools for recognition evidence. If `TL_FINE_DETECTOR_NO_MATCH` or `TL_FINE_DETECTOR_EMPTY_OUTPUT` appears, verify the effect on the relevant final group and what the planner consumed in the same period.

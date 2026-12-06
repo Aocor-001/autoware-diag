@@ -4,15 +4,12 @@ from __future__ import annotations
 import heapq
 import json
 import traceback
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
-import re
 from collections import Counter, defaultdict
 from typing import Any, Dict
 
-from dateutil import parser as dateutil_parser
 
+from .window import parse_window, window_iso as _window_iso
 from .log import log
 from .core import (
     _BoundedList,
@@ -24,6 +21,7 @@ from .core import (
     _time_str,
 )
 from .mcap_support import HAVE_ROS2, Ros2DecoderFactory
+from .modes import CHASSIS_MODE, GATE_MODE, MODE_TOPICS, ModeEvidence, mode_value
 from .errors import INTERNAL_ERROR, INVALID_PARAMS, MAX_RESPONSE_CHARS, AnalysisError
 from .noise import _is_rosout_noise
 from .parsers import (
@@ -45,86 +43,12 @@ from .topics import (
 )
 
 
-def _seconds_to_ns(value: Any) -> int:
-    seconds = Decimal(str(value))
-    # MCAP timestamps are unsigned 64-bit nanoseconds. Also bound offsets so
-    # formatting/extreme exponents cannot cause overflow or unbounded allocation.
-    if not seconds.is_finite() or abs(seconds) > 2**64 / 1e9:
-        raise ValueError("seconds out of range")
-    return int(seconds * 1_000_000_000)
-
-
-def _parse_time_value(val: Any, label: str = "time", *, iso=False) -> int:
-    """Parse Unix seconds or ISO timestamps without a floating-point round trip."""
-    try:
-        if not iso:
-            try:
-                return _seconds_to_ns(val)
-            except InvalidOperation:
-                if not isinstance(val, str):
-                    raise
-        text = val.strip()
-        date = dateutil_parser.parse(text)
-        fraction = re.search(r"\d{2}:\d{2}:\d{2}[.,](\d+)", text)
-        nanos = int(fraction[1][:9].ljust(9, '0')) if fraction else date.microsecond * 1000
-        return int(date.replace(microsecond=0).timestamp()) * 1_000_000_000 + nanos
-    except (ValueError, InvalidOperation, OverflowError, OSError) as exc:
-        raise AnalysisError(INVALID_PARAMS, f"Cannot parse {label}={val!r} (expected Unix seconds or ISO string)") from exc
-
-
-def _window_iso(ns: int) -> str:
-    seconds, nanos = divmod(ns, 1_000_000_000)
-    local = datetime.fromtimestamp(seconds).astimezone()
-    if nanos % 1000 == 0:
-        return local.replace(microsecond=nanos // 1000).isoformat()
-    return local.strftime("%Y-%m-%dT%H:%M:%S") + f".{nanos:09d}" + local.isoformat()[19:]
-
-
 def investigate_incident(args: Dict) -> Dict:
     file_path = _require_file_path(args)
 
-    # Determine mode: time point vs time range
-    is_range = bool(
-        args.get("start") is not None or args.get("start_iso") is not None
-        or args.get("end") is not None or args.get("end_iso") is not None
-    )
-    is_point = bool(
-        args.get("timestamp") is not None or args.get("timestamp_iso") is not None
-    )
-
-    if is_range:
-        # Time range mode — 直接取值，避免 args[key] 的 KeyError 风险
-        ts_start_ns = _parse_time_value(
-            args.get("start", args.get("start_iso")),
-            label="start/start_iso", iso="start" not in args,
-        )
-        ts_end_ns = _parse_time_value(
-            args.get("end", args.get("end_iso")),
-            label="end/end_iso", iso="end" not in args,
-        )
-        if ts_end_ns <= ts_start_ns:
-            raise AnalysisError(INVALID_PARAMS, "end must be after start")
-        ts_ns = None  # no center point
-    elif is_point:
-        # Single point mode
-        ts_ns = _parse_time_value(
-            args.get("timestamp", args.get("timestamp_iso")),
-            label="timestamp/timestamp_iso", iso="timestamp" not in args,
-        )
-        try:
-            window_ns = _seconds_to_ns(args.get("window_seconds", 2))
-        except (ValueError, InvalidOperation) as exc:
-            raise AnalysisError(INVALID_PARAMS, "window_seconds must be a positive number") from exc
-        if window_ns <= 0:
-            raise AnalysisError(INVALID_PARAMS, "window_seconds must be positive")
-        ts_start_ns = ts_ns - window_ns
-        ts_end_ns = ts_ns + window_ns
-    else:
-        raise AnalysisError(
-            INVALID_PARAMS,
-            "Provide either timestamp/timestamp_iso (point mode) "
-            "or start/end or start_iso/end_iso (range mode)",
-        )
+    ts_start_ns, ts_end_ns, ts_ns = parse_window(args)
+    is_point = ts_ns is not None
+    is_range = not is_point
 
     # Topics to investigate — 包含 rosout（节点崩溃日志）、/diagnostics（模块健康）
     # 和规划轨迹话题（排查「规划轨迹消失/异常」）
@@ -145,13 +69,13 @@ def investigate_incident(args: Dict) -> Dict:
     TL_STATE = [
         "/vehicle/status/velocity_status", "/vehicle/status/steering_status",
         "/vehicle/status/actuation_status", "/control/command/control_cmd",
-        "/control/current_gate_mode", "/api/autoware/get/engage",
+        GATE_MODE, CHASSIS_MODE, "/api/autoware/get/engage",
     ]
 
     alert_topics = set(TOPIC_AEB_SHADOW) | {
         "/control/command/emergency_cmd", "/pix_robobus/av_aeb_ctrl",
         "/api/autoware/get/engage", "/api/autoware/get/emergency",
-        "/control/current_gate_mode", "/control/command/control_cmd", "/diagnostics", "/rosout",
+        GATE_MODE, CHASSIS_MODE, "/control/command/control_cmd", "/diagnostics", "/rosout",
     }
     timeline_only = set(TL_PLANNING + TL_STATE) - alert_topics
     closest_only = {}
@@ -202,13 +126,16 @@ def investigate_incident(args: Dict) -> Dict:
         else:
             data = _dictify(decoded if decoded is not None else msg.data, max_depth=4)
 
-        return {
+        row = {
             "publish_time_ns": msg.publish_time,
             "publish_time_iso": _time_str(msg.publish_time),
             "log_time_ns": lt,
             "log_time_iso": _time_str(lt),
             "data": data,
         }
+        if topic in MODE_TOPICS and isinstance(data, dict):
+            row['mode_value'] = mode_value(topic, data, schema)
+        return row
 
     try:
         summary = reader.get_summary()
@@ -643,6 +570,19 @@ def investigate_incident(args: Dict) -> Dict:
             seen_alerts.add(key)
             unique_alerts.append(a)
 
+    mode_evidence = ModeEvidence()
+    mode_changes = _BoundedList(15, 15)
+    mode_at_timestamp = ModeEvidence() if snapshot_needed else None
+    mode_rows = sorted(((row['log_time_ns'], topic, row) for topic in MODE_TOPICS
+                        for row in window_data.get(topic, ())), key=lambda item: item[0])
+    for log_time, topic, row in mode_rows:
+        if row['mode_value'] is not None:
+            event = mode_evidence.add(topic, row['mode_value'], log_time)
+            if mode_at_timestamp is not None and log_time <= ts_ns:
+                mode_at_timestamp.add(topic, row['mode_value'], log_time)
+            if event is not None:
+                mode_changes.add(event)
+
     def _build_payload(tl_cap: int, snap_chars: int) -> Dict[str, Any]:
         # payload 截断只发生在这里（timeline 每话题最多 tl_cap 条；
         # snapshot 每话题数据最多 snap_chars 字符）；
@@ -680,6 +620,9 @@ def investigate_incident(args: Dict) -> Dict:
             "snapshot": snapshot_payload,
             "timeline": timeline,
             "topic_presence": topic_presence,
+            "pix_control_mode": {"latest": mode_evidence.snapshot(), "rows": mode_changes.to_list(),
+                                 "at_timestamp": mode_at_timestamp.snapshot(ts_ns) if mode_at_timestamp else None,
+                                 "omitted": max(0, mode_changes.total - 30)},
             "alerts": unique_alerts,
             "total_alerts": len(unique_alerts),
             "summary": {

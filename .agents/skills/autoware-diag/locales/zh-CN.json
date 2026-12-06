@@ -1,4 +1,4 @@
 {
-  "displayName": "Autoware 诊断",
-  "brief": "用本地 autoware-diag CLI 分析 MCAP 录音：感知/红绿灯/规划控制/底盘/MRM/AEB 排查"
+  "displayName": "Autoware MCAP 诊断",
+  "brief": "离线分析 Autoware / Pix Robobus MCAP 录包，核对七模块信号、传感器时序和相机图证"
 }

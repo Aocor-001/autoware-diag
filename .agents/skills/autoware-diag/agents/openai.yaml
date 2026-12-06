@@ -1,4 +1,4 @@
 interface:
   display_name: "Autoware MCAP 诊断"
-  short_description: "Analyze Pix Robobus / Autoware MCAP incidents"
-  default_prompt: "使用 $autoware-diag 分析我提供的 MCAP 录包，核对故障时段，并给出有话题、时间戳和来源文件支持的诊断结论。"
+  short_description: "离线复盘 Autoware / Pix Robobus MCAP，核对模块信号和现场图证"
+  default_prompt: "使用 $autoware-diag 根据我提供的车辆、录包和故障现象定位事件，给出一句结论、可用的现场图证、信号时间线和待核验项。"
