@@ -47,9 +47,12 @@ def fixture(path, include_prediction=False):
         schema_ids = {topic: writer.register_msgdef(*schema) for topic, schema in schemas.items()}
         for offset in range(3):
             stamp = {'sec': BASE_SECONDS, 'nanosec': offset}
-            current_status = {'level': (0, 2, 0)[offset], 'name': 'localization: ekf_localizer',
-                              'message': 'pose not updated' if offset == 1 else 'OK', 'hardware_id': 'fixture',
-                              'values': [{'key': 'pose_no_update_count', 'value': str(100 if offset == 1 else 0)}]}
+            # Older ROS 2 writers resolve attributes before dictionary keys.
+            current_status = SimpleNamespace(
+                level=(0, 2, 0)[offset], name='localization: ekf_localizer',
+                message='pose not updated' if offset == 1 else 'OK', hardware_id='fixture',
+                values=[{'key': 'pose_no_update_count', 'value': str(100 if offset == 1 else 0)}],
+            )
             tracked = {'object_id': {'uuid': list(bytes.fromhex(UUID.replace('-', '')))},
                        'kinematics': {'twist_with_covariance': {'twist': {'linear': {'x': (6., 0., 8.)[offset]}}}},
                        'classification': [{'label': 5, 'probability': 1.0}]}

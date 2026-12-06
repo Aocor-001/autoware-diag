@@ -21,6 +21,7 @@ try:
     from PIL import Image
 except ImportError:
     av = None
+    Image = None
 
 TOPIC = '/electronic_rearview_mirror/front_3mm/camera_compressed_image'
 DEFINITION = '''std_msgs/Header header
@@ -46,6 +47,31 @@ def write_frames(path, frames, fmt):
 
 
 class CameraWithoutDepsTests(unittest.TestCase):
+    def test_discovery_without_optional_dependencies(self):
+        script = """
+import importlib.abc
+import sys
+import unittest
+
+class MissingMedia(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in sys.argv[1:]:
+            raise ImportError('optional dependency disabled for test: ' + fullname)
+
+sys.meta_path.insert(0, MissingMedia())
+loader = unittest.TestLoader()
+loader.discover('tests')
+if loader.errors:
+    sys.exit('\\n'.join(loader.errors))
+"""
+        for missing in (('av',), ('PIL',), ('av', 'PIL')):
+            with self.subTest(missing=missing):
+                result = subprocess.run(
+                    [sys.executable, '-c', script, *missing],
+                    cwd=CLI.parent.parent, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_dependency_has_actionable_cli_error(self):
         with patch.dict(sys.modules, {'av': None}):
             with self.assertRaisesRegex(AnalysisError, 'requirements-camera.txt'):

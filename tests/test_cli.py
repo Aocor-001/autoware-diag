@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from mcap_ros2.writer import Writer
@@ -87,11 +88,12 @@ def write_fixture(path: Path) -> None:
                 }),
                 ("/diagnostics", diagnostics, {
                     "header": {"stamp": stamp, "frame_id": "base_link"},
-                    "status": [{
-                        "level": (0, 1, 2)[index], "name": "fixture_sensor",
-                        "message": ("OK", "late", "failed")[index],
-                        "hardware_id": "fixture_hardware", "values": [],
-                    }],
+                    # Attribute access avoids dict.values() in older ROS 2 writers.
+                    "status": [SimpleNamespace(
+                        level=(0, 1, 2)[index], name="fixture_sensor",
+                        message=("OK", "late", "failed")[index],
+                        hardware_id="fixture_hardware", values=[],
+                    )],
                 }),
                 ("/pix/AebInfoShadow", aeb, {
                     "aeb_status": 1, "fcw_status": 1,

@@ -2,6 +2,10 @@
 
 为 Autoware / Pix Robobus 提供本地 MCAP 分诊、故障复盘和图证。给 Codex 一个故障描述和录包标识，`$autoware-diag` 会定位录包、选择 CLI 命令、对齐关键消息并组织报告。也可以直接运行 CLI，获取结构化 JSON。依赖安装完成后，CLI 只读本地录包即可离线分析。
 
+## 适用范围与限制
+
+专项诊断按当前代码支持的 Autoware / Pix 话题、消息定义和字段语义分析。换用其他车型、Autoware 版本或话题命名时，先用 `inspect` 核对话题和 Schema，再用有人工结论的录包验证相关专项。话题存在本身不代表内容可解码；当前通用 ROS 2 解码路径支持 CDR 配合 `ros2msg` 定义，会跳过 `ros2idl` Schema。个别专项对特定消息的解析不代表通用 IDL 支持。
+
 ## 快速开始
 
 在仓库根目录安装基础依赖。需要相机取帧、视频或俯视图时，再安装可选的媒体依赖。
@@ -128,8 +132,17 @@ Skill 依据当前会话的读取能力选择视频、关键帧或 JSON。无视
 
 ## 开发与验证
 
-[CLI 入口](scripts/autoware_diag.py)注册命令，[诊断实现](autoware_diag/)读取与解释 MCAP，[Skill 入口](.agents/skills/autoware-diag/SKILL.md)负责路线选择、证据核验和报告格式。测试使用合成 MCAP，可离线运行。安装相机依赖后，测试同时覆盖媒体提取和清理。
+[CLI 入口](scripts/autoware_diag.py)注册命令，[诊断实现](autoware_diag/)读取与解释 MCAP，[Skill 入口](.agents/skills/autoware-diag/SKILL.md)负责路线选择、证据核验和报告格式。测试使用合成 MCAP，可离线运行。只安装基础依赖时，测试应正常发现并执行，缺少媒体依赖的用例标为 `skipped`；安装 `requirements-camera.txt` 后，再验证媒体提取和清理。跳过媒体测试不代表媒体链路已经验证通过。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+已在 macOS 的以下环境运行上述命令（修复测试兼容性后的结果）：
+
+| Python | mcap | mcap-ros2-support | 媒体依赖 | 结果 |
+|---|---|---|---|---|
+| 3.9.6 | 1.4.0 | 0.5.7 | 未安装 PyAV | 61 项中 53 项通过、8 项跳过，无错误 |
+| 3.12.16 | 1.6.0 | 0.6.0 | PyAV 19.0.2、Pillow 13.0.0 | 61 项全部通过 |
+
+兼容性回归覆盖诊断消息的 `values` 字段编码，以及分别缺少 PyAV、Pillow 或两者时的测试发现。以上为合成录包验证，不代替实车录包、其他车型或所有依赖版本组合的验证。

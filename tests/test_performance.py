@@ -1,6 +1,7 @@
 """Regression checks for the fast paths, timing boundaries, and disposable cache."""
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from inspect import signature
 import json
 import os
 from pathlib import Path
@@ -183,10 +184,16 @@ class PerformanceTests(unittest.TestCase):
             result = unwrap(incident.investigate_incident({**self.args,
                 'start': f'{BASE_SECONDS}.000000010', 'end': f'{BASE_SECONDS}.000000020'}))
             self.assertEqual(iterate.call_count, 1)
-            self.assertFalse(iterate.call_args.kwargs['log_time_order'])
+            # MCAP versions forward this flag by position or by keyword.
+            bound = signature(original).bind(*iterate.call_args.args, **iterate.call_args.kwargs)
+            bound.apply_defaults()
+            self.assertIs(bound.arguments['log_time_order'], False)
             triage = quick.triage_bag(self.args)
             self.assertEqual(iterate.call_count, 2)
-            self.assertFalse(iterate.call_args.kwargs['log_time_order'])
+            # MCAP versions forward this flag by position or by keyword.
+            bound = signature(original).bind(*iterate.call_args.args, **iterate.call_args.kwargs)
+            bound.apply_defaults()
+            self.assertIs(bound.arguments['log_time_order'], False)
         self.assert_window(result, 'linear_fallback')
         self.assertEqual(result['scope']['messages_visited'], 8)
         self.assertEqual(triage['basic_info']['total_messages'], 8)
